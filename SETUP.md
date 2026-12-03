@@ -46,7 +46,7 @@ GitHub 网页新建文件时，如果不给 `.yml` 后缀会自动加 `.txt`，*
 | `TRAE_DEVICE_ID` | 客户端真实注册设备号，见下方「Trae 设备号」 | ⭕ |
 | `WORKBUDDY_REFRESH_TOKEN` | 每行一个 `手机号:AT:RT` | ⭕ |
 | `QODER_TOKENS` | 国内版，多账号换行或 `&` | ⭕ |
-| `QODER_GLOBAL_TOKENS` | 国际版（每天 100 Credits） | ⭕ |
+| `QODER_GLOBAL_TOKENS` | 国际版（每天 100 Credits），格式 `备注\|access\|refresh\|uid`，uid 可省略 | ⭕ |
 | `ZCODE_CN_TOKENS` | 国内版 | ⭕ |
 | `ZCODE_INTL_TOKENS` | 国际版 | ⭕ |
 | `MINIMAX_TOKEN` | MiniMax Code token | ⭕ |
@@ -104,6 +104,20 @@ Actions → 选中该 workflow → 右上角 **Run workflow** → 等 1~2 分钟
 | MiniMax | `python minimax_checkin.py --export-env --save` | 客户端重新登录后运行 |
 
 登录辅助脚本都在对应仓库里，先 `git clone` 到本地跑。
+
+### 开启 Qoder 国际版签到
+
+1. 本机跑 `python qoder_login.py --region global`，浏览器授权后输出 `access\|refresh`。
+2. 把输出填进 Secret `QODER_GLOBAL_TOKENS`；想显示昵称就写成 `星野\|access\|refresh`，
+   末尾还可以再补一段 `\|uid`（省略时脚本自己从活动列表读）。多账号一行一个。
+3. Actions 页手动 `Run workflow` 跑一次。日报会单独出现「Qoder Intl」一行，
+   和中国版「Qoder」互不干扰；不填这个 Secret 时该行自动隐藏。
+
+国际版活动只下发给带官方设备身份的请求。runner 上会自动从官方 npm 包提取
+runtime-info 组件，组件、设备号和续期后的 token 都已加入 `actions/cache`。
+**不要手动配 `QODER_MACHINE_TOKEN` / `MACHINE_CODE` / `MACHINE_TYPE`**：
+多账号会被判成同一设备，反而领不到。活动窗口每天 10:00（北京时间）开启，
+现有 10:13 那轮 cron 已覆盖。
 
 ---
 
@@ -172,7 +186,7 @@ workflow 里已加检测：日志同时出现「今日已签: False」和 `9095`
 
 ### ⚠️ token 缓存（最容易踩的坑）
 
-三个脚本**每次续期都会轮换 token**，且都把新 token 写进「脚本所在目录」下的缓存文件。
+各脚本**每次续期都会轮换 token**，且都把新 token 写进「脚本所在目录」下的缓存文件。
 如果 `actions/cache` 路径没对上，每次运行都会拿 Secret 里那个已被轮换作废的旧 token 去刷，
 表现为**第一次正常、之后越刷越失效**。
 
@@ -181,6 +195,7 @@ workflow 里已加检测：日志同时出现「今日已签: False」和 `9095`
 | Trae | `.trae_token_cache.json`（也可用 `TRAE_TOKEN_CACHE` 指定） |
 | MiniMax | `.minimax_token.json` |
 | WorkBuddy | `wb_refresh_tokens.json` + `WORKBUDDY_ACCESS_TOKEN.txt` |
+| Qoder | `qoder_tokens.json` + `qoder_machine_id` + `qoder_umid/`（后两项是国际版风控身份） |
 
 所以**不要在本地重复运行这些脚本去"验证一下"**——每跑一次就会把 Secret 里的 token 轮换掉。
 

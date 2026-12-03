@@ -37,6 +37,9 @@ jobs:
       WORKBUDDY_REFRESH_TOKEN: ${{ secrets.WORKBUDDY_REFRESH_TOKEN }}
       QODER_TOKENS:            ${{ secrets.QODER_TOKENS }}
       QODER_GLOBAL_TOKENS:     ${{ secrets.QODER_GLOBAL_TOKENS }}
+      # Qoder 设备身份按主机名生成，hosted runner 每次主机名都不同；
+      # 固定它，否则国际版风控身份逐次漂移（上游 account2.yml 同样做法）。
+      QODER_MACHINE_HOSTNAME:  qoder-actions
       ZCODE_CN_TOKENS:         ${{ secrets.ZCODE_CN_TOKENS }}
       ZCODE_INTL_TOKENS:       ${{ secrets.ZCODE_INTL_TOKENS }}
       MINIMAX_TOKEN:           ${{ secrets.MINIMAX_TOKEN }}
@@ -72,8 +75,9 @@ jobs:
         run: pip install --quiet requests python-dotenv
 
       # token 续期后会轮换，必须跨次保留，否则第二次运行必然 401。
-      # 注意：三个脚本都把缓存写在「脚本所在目录」即 scripts/ 下，文件名各不相同，
+      # 注意：各脚本都把缓存写在「脚本所在目录」即 scripts/ 下，文件名各不相同，
       # 路径写错就等于没缓存 —— refreshToken 每轮被轮换作废，就会「越刷越失效」。
+      # Qoder 国际版还依赖这里保存的 runtime-info 组件和设备号，缺了会过不了风控。
       - name: 恢复 token 缓存
         uses: actions/cache@v4
         with:
@@ -82,6 +86,9 @@ jobs:
             scripts/.minimax_token.json
             scripts/wb_refresh_tokens.json
             scripts/WORKBUDDY_ACCESS_TOKEN.txt
+            scripts/qoder_tokens.json
+            scripts/qoder_machine_id
+            scripts/qoder_umid/
           key: ai-checkin-token-${{ github.run_id }}
           restore-keys: ai-checkin-token-
 
@@ -185,8 +192,11 @@ jobs:
 
           run_one "Trae"       trae_checkin.py      TRAE_REFRESH_TOKEN      trae
           run_one "WorkBuddy"  workbuddy_daily.py   WORKBUDDY_REFRESH_TOKEN workbuddy
-          run_one "Qoder"      qoder_daily.py       QODER_TOKENS            qoder_cn
-          run_one "Qoder Intl" qoder_daily.py       QODER_GLOBAL_TOKENS     qoder_intl
+          # qoder_daily.py 一次会同时读 QODER_TOKENS 和 QODER_GLOBAL_TOKENS，
+          # 两组都配时每次调用都会把两个地区各跑一遍。按地区屏蔽另一组，
+          # 才能让 Qoder / Qoder Intl 各签一次、日报各占一行。
+          QODER_GLOBAL_TOKENS= run_one "Qoder"      qoder_daily.py QODER_TOKENS        qoder_cn
+          QODER_TOKENS=        run_one "Qoder Intl" qoder_daily.py QODER_GLOBAL_TOKENS qoder_intl
           run_one "ZCode"      zcode_cn_daily.py    ZCODE_CN_TOKENS         zcode_cn
           run_one "ZCode Intl" zcode_intl_daily.py  ZCODE_INTL_TOKENS       zcode_intl
           run_one "MiniMax"    minimax_checkin.py   MINIMAX_TOKEN           minimax
