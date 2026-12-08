@@ -139,14 +139,14 @@ jobs:
 
           # 不少脚本签到失败时依然 exit 0（例如 token 被轮换作废），
           # 只看退出码会把失败报成成功，所以必须同时扫日志。
-          FAIL_RE='token失效|鉴权失败|not matched|\b10101\b|\b20101\b|refresh token is (invalid|not matched)|AUTH_EXPIRED|NO_CREDENTIAL|STATUS_ERR|Traceback \(most recent|read timed out|ConnectionError|Errno '
+          FAIL_RE='token失效|鉴权失败|not matched|\b10101\b|\b20101\b|refresh token is (invalid|not matched)|AUTH_EXPIRED|NO_CREDENTIAL|STATUS_ERR|Traceback \(most recent|read timed out|ConnectionError|Errno |invalid_grant|revoked|\b12153\b|授权失败|登录失效|活动尚未开放|活动已结束|风控未通过|risk_blocked|名额已发完|同一设备身份下的其他账号已领取'
 
           # 「token 本身已失效」的判定（只有命中它才允许清缓存）。
           # 必须与 FAIL_RE 分开：FAIL 只是"这次没签成"，不代表 token 坏了。
           # 限流 9074 / 超时 / 领取被拒 / 设备今日已签 这些都不是 token 的错，
           # 这时缓存里可能躺着刚续期成功拿到的新 token —— 删掉就等于自己掐断轮换链，
           # 下一轮回落到 Secret 里的旧值，从此永久 20101 / 401。这是反复失效的根因。
-          AUTH_RE='token失效|鉴权失败|not matched|\b10101\b|\b20101\b|refresh token is (invalid|not matched)|AUTH_EXPIRED|NO_CREDENTIAL|\b401\b'
+          AUTH_RE='token失效|鉴权失败|not matched|\b10101\b|\b20101\b|refresh token is (invalid|not matched)|AUTH_EXPIRED|NO_CREDENTIAL|\b401\b|invalid_grant|revoked|\b12153\b'
 
           run_one () {
             local name="$1" file="$2" need="$3" key="$4"
@@ -475,8 +475,12 @@ jobs:
                       # WorkBuddy 的日志里「积分/成长/今天已签到」这类行纯属噪音，
                       # 连签和积分已经在下面 extras 里给了，正文不再重复
                       main = "" if key == "workbuddy" else (
-                          note or status_line(key, st) or "已签到")
+                          note or status_line(key, st))
                       extras = [b for b in (streak_line(key), credit_line(key)) if b]
+                      if not main and not extras:
+                          # 日志里既没有签到结果也没有连签/积分：以前这里兜底显示
+                          # 「已签到」，会把没签成也报成成功。改成如实说明。
+                          main = "未识别到签到结果，详见 Actions 日志"
                       if main:
                           md.append(main)
                       if extras:
@@ -559,8 +563,11 @@ jobs:
                       # WorkBuddy 的日志里「积分/成长/今天已签到」这类行纯属噪音，
                       # 连签和积分已经在下面 extras 里给了，正文不再重复
                       main = "" if key == "workbuddy" else (
-                          note or status_line(key, st) or "已签到")
+                          note or status_line(key, st))
                       extras = [b for b in (streak_line(key), credit_line(key)) if b]
+                      if not main and not extras:
+                          # 同 markdown 版：不再兜底显示假的「已签到」
+                          main = "未识别到签到结果，详见 Actions 日志"
                       if main:
                           out.append('<div style="margin-top:8px;color:#333;font-size:15px;">%s</div>'
                                      % esc(main).replace("\n", "<br>"))
