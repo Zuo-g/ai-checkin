@@ -88,29 +88,242 @@ jobs:
           python3 - <<'PYEOF'
           import os, re, json, datetime, urllib.request, urllib.parse
 
-          log = ""
-          if os.path.exists("logs/qoder2.log"):
-              log = open("logs/qoder2.log", encoding="utf-8", errors="replace").read()
+          LOG = "logs/qoder2.log"
+          raw = open(LOG, encoding="utf-8", errors="replace").read() if os.path.exists(LOG) else ""
+          lines = [l for l in raw.splitlines()]
 
-          # 与主 workflow 的 Qoder 判定保持一致
+          # ---------- 状态判定（与主 workflow 的 Qoder 判定保持一致）----------
           FAIL_RE = re.compile(
               r"活动尚未开放|活动已结束|风控未通过|risk_blocked|名额已发完|"
               r"同一设备身份下的其他账号已领取|SAME_PERSON_ALREADY_CLAIMED|"
               r"token失效|鉴权失败|not matched|\b401\b|invalid_grant|revoked|\b12153\b|"
               r"Traceback \(most recent|read timed out|ConnectionError|Errno ", re.I)
 
-          failed = bool(FAIL_RE.search(log))
-          icon = "❌" if failed else "✅"
-          now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+          m_rc = re.search(r"^exit=(\d+)\s*$", raw, re.M)
+          rc = int(m_rc.group(1)) if m_rc else 1
+          st = "FAIL" if (rc != 0 or FAIL_RE.search(raw)) else "OK"
 
-          # 只推结果相关的行，整段日志留在 Actions 里看，避免把可能的凭据片段推到手机
-          KEY_RE = re.compile(r"账号|领取|签到|积分|Credits|活动|风控|名额|失败|成功|跳过|设备")
-          lines = [l.strip() for l in log.splitlines() if KEY_RE.search(l)]
-          body_lines = lines[-8:] if lines else ["未识别到签到结果，详见 Actions 日志"]
+          # ---------- 账号显示名：token 行备注 → *_LABEL secret ----------
+          def split_tokens(s):
+              return [p.strip() for p in re.split(r"[\n;]+", s or "") if p.strip()]
 
-          title = "Qoder 国际版 · 账号2 " + icon
-          content = "**%s**\n\n%s\n\n%s" % (
-              title, now, "\n".join("- " + l for l in body_lines))
+          def looks_like_token(v):
+              v = (v or "").strip()
+              return (v.count(".") >= 2 or len(v) > 40
+                      or v.startswith(("dt-", "drt-", "jt-", "jrt-", "eyJ")))
+
+          def token_notes():
+              out = []
+              for t in split_tokens(os.environ.get("QODER_GLOBAL_TOKENS", "")):
+                  p = [x.strip() for x in t.split("|") if x.strip()]
+                  if len(p) < 3 or looks_like_token(p[0]):
+                      return []
+                  out.append(p[0])
+              return out
+
+          notes = token_notes()
+          if not notes:
+              names = [n.strip() for n in re.split(
+                  r"[,，]", os.environ.get("QODER_INTL2_LABEL", "")) if n.strip()]
+              notes = names
+          label = "、".join(notes) if notes else "未命名账号"
+
+          # ---------- 日志整形（与主 workflow 同一套）----------
+          BOX = "╔╗╚╝║┌┐└┘├┤┬┴┼│─┣┫━┃╭╮╰╯"
+          JUNK = re.compile(r"未配置推送渠道|本次只记录日志|取消推送|未设置|已写回|凭据体检")
+
+          def tidy(l):
+              l = re.sub(r"^\[[\d:]{5,8}\](\[[^\]]{1,12}\])?\s*", "", l)
+              l = re.sub(r"账号\d+\s*账号\d+\s*[:：]\s*", "", l)
+              l = l.strip().strip(BOX).strip()
+              l = re.sub(r"^[\U0001F300-\U0001FAFF☀-➿ℹ️\s]+", "", l)
+              return l.strip()
+
+          def usable(l):
+              s = l.lstrip()
+              return bool(s) and s[0] not in BOX and not JUNK.search(l)
+
+          def compact(s):
+              s = tidy(s)
+              s = re.sub(r"^\[[^\]]{1,10}\]\s*", "", s)
+              s = re.sub(r"^\d{6,}\s*[:：]\s*", "", s)
+              s = re.sub(r"^(今日)?签到\s*[:：]\s*", "", s)
+              s = re.sub(r"（\d{4}-\d{2}-\d{2}[^）]*）", "", s)
+              m = re.match(r"^(.*?)（([^）]{1,12})）", s)
+              if m:
+                  s = m.group(1).strip() + " " + m.group(2).strip()
+              if len(s) > 30:
+                  s = re.split(r"[，,（(]", s)[0].strip()
+              return s[:32].strip(" ：:，,")
+
+          def status_line():
+              """签到情况：优先 RESULT= 行，其次按关键词挑一句；多账号每账号一行"""
+              ls = [l for l in lines if usable(l)]
+              for l in reversed(ls):
+                  m = re.search(r"RESULT=\S+\s*[|｜]\s*(.+)$", l)
+                  if m:
+                      return compact(m.group(1))
+              PRIO = [("✅签到", 90), ("签到:", 88), ("签到连签", 86),
+                      ("已签到", 80), ("今日已领取", 76), ("今日已签到", 76),
+                      ("签到成功", 78), ("可领取", 60), ("套餐", 58)]
+              best, score = None, -1
+              for l in ls:
+                  s = max([p for kw, p in PRIO if kw in l] or [0])
+                  if s >= score:
+                      best, score = l, s
+              if not best or score <= 0:
+                  return ""
+              if re.match(r"账号\d+\s", tidy(best)):
+                  same = list(dict.fromkeys(
+                      l for l in ls
+                      if re.match(r"账号\d+\s", tidy(l))
+                      and max([p for kw, p in PRIO if kw in l] or [0]) > 0))
+                  if same:
+                      # Qoder 的「今日已领取 / 没有可领取的套餐」脚本判为 ℹ️，
+                      # 实际都属于签到成功，统一显示 ✅
+                      return "\n".join(
+                          re.sub(r"^账号\d+\s*|[:：]\s*", " ", compact(l)).strip()
+                          for l in same).replace("ℹ️", "✅")
+              return compact(best)
+
+          def credit_line():
+              for pat in (r"剩余积分合计\s*([\d.]+)", r"积分\s*[:：]\s*([\d.]+)"):
+                  for l in lines:
+                      m = re.search(pat, l)
+                      if m:
+                          return "积分 %s" % m.group(1)
+              return ""
+
+          def streak_line():
+              for l in lines:
+                  m = re.search(r"签到连签\s*(\d+)\s*天", l)
+                  if m:
+                      return "连签 %s 天" % m.group(1)
+              return ""
+
+          ERR_RE = re.compile(
+              r"(token失效|鉴权失败|not matched|[^0-9]10101[^0-9]|AUTH_EXPIRED|STATUS_ERR|"
+              r"Traceback \(most recent|[A-Za-z_.]*(?:Error|Exception)\b|Errno\s|"
+              r"HTTP\s*[45]\d\d|状态码\s*[45]\d\d|\b(?:401|403|429)\b|"
+              r"活动尚未开放|活动已结束|风控未通过|名额已发完|领取被阻塞|"
+              r"同一设备身份下的其他账号已领取|SAME_PERSON_ALREADY_CLAIMED|"
+              r"REDEMPTION_CODE_OUT_OF_STOCK|BLOCKED|"
+              r"失败|错误|超时|invalid|expired|unauthorized|forbidden)", re.I)
+
+          def fail_line():
+              for l in reversed([l for l in lines if usable(l)]):
+                  if ERR_RE.search(l):
+                      m = re.search(r"RESULT=\S+\s*[|｜]\s*(.+)$", l)
+                      return tidy(m.group(1) if m else l)[:80]
+              return "执行失败，详见日志"
+
+          # Actions runner 用 UTC，直接 now() 会比北京时间少 8 小时
+          now = datetime.datetime.now(
+              datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
+
+          NAME = "Qoder Intl 账号2"
+          BADGE = {"OK": "✅ 成功", "FAIL": "❌ 失败", "SKIP": "⏭️ 跳过"}
+          ICON = {"OK": "✅", "FAIL": "❌", "SKIP": "⏭️"}
+
+          def body():
+              if st == "FAIL":
+                  return None
+              main = status_line()
+              extras = [b for b in (streak_line(), credit_line()) if b]
+              if not main and not extras:
+                  main = "未识别到签到结果，详见 Actions 日志"
+              return main, extras
+
+          # ---------- markdown（企业微信）----------
+          def build():
+              md = ["%s **%s** · %s　　%s" % (ICON.get(st, st), NAME, label, BADGE.get(st, st))]
+              if st == "FAIL":
+                  md.append("> " + fail_line())
+              else:
+                  main, extras = body()
+                  if main:
+                      md.append(main)
+                  if extras:
+                      md.append("· " + " · ".join(extras))
+              return "\n".join(md).rstrip()
+
+          # ---------- HTML 卡片（PushPlus template=html 专用）----------
+          # 只用内联 style，不用 class/id/外部 CSS，避免 PushPlus 清洗；
+          # 用 display:table-cell 而不是 flex，兼容微信内置浏览器老版本。
+          C_OK, C_BAD = "#22a45d", "#e05252"
+          BG_OK, BG_BAD = "#eaf7ee", "#fdeeee"
+
+          def esc(s):
+              return (s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+
+          def build_html():
+              ok = (st == "OK")
+              ic = ("&#10004;" if ok else "&#10007;")
+              color = C_OK if ok else C_BAD
+              bg = BG_OK if ok else BG_BAD
+              badge = BADGE.get(st, st)
+              out = []
+              out.append(
+                  '<div style="background:#fff;padding:0 12px 20px;'
+                  'font-family:-apple-system,BlinkMacSystemFont,\'PingFang SC\','
+                  '\'Helvetica Neue\',Arial,sans-serif;font-size:15px;color:#222;'
+                  'line-height:1.55;-webkit-text-size-adjust:100%;">'
+              )
+              out.append(
+                  '<div style="border:1px solid #ececec;border-radius:12px;'
+                  'padding:12px 14px;margin:0 0 12px;background:#fff;">'
+              )
+              out.append(
+                  '<div style="display:table;width:100%%;">'
+                  '<div style="display:table-cell;vertical-align:middle;">'
+                  '<span style="display:inline-block;width:26px;height:26px;'
+                  'line-height:26px;border-radius:50%%;background:%s;color:#fff;'
+                  'text-align:center;font-size:15px;font-weight:700;'
+                  'margin-right:8px;vertical-align:middle;">%s</span>'
+                  '<span style="font-size:18px;font-weight:700;color:#111;'
+                  'vertical-align:middle;">%s</span>'
+                  '<span style="color:#999;font-size:13px;vertical-align:middle;'
+                  'margin-left:6px;">· %s</span>'
+                  '</div>'
+                  '<div style="display:table-cell;vertical-align:middle;'
+                  'text-align:right;white-space:nowrap;">'
+                  '<span style="display:inline-block;background:%s;color:%s;'
+                  'border-radius:12px;padding:2px 10px;font-size:12px;'
+                  'font-weight:600;">%s %s</span>'
+                  '</div></div>' % (color, ic, esc(NAME), esc(label),
+                                    bg, color, ic, esc(badge))
+              )
+              if not ok:
+                  out.append(
+                      '<div style="background:#fdf1f1;border-radius:8px;'
+                      'padding:8px 12px;margin-top:10px;color:#c0392b;'
+                      'font-size:13px;white-space:pre-wrap;">%s</div>'
+                      % esc(fail_line())
+                  )
+              else:
+                  main, extras = body()
+                  if main:
+                      out.append('<div style="margin-top:8px;color:#333;font-size:15px;">%s</div>'
+                                 % esc(main).replace("\n", "<br>"))
+                  if extras:
+                      out.append('<div style="margin-top:2px;color:#666;font-size:13px;">· %s</div>'
+                                 % esc(" · ".join(extras)))
+              out.append('</div>')
+              n_ok = 1 if ok else 0
+              n_bad = 0 if ok else 1
+              out.append(
+                  '<div style="border:1px solid #ececec;border-radius:12px;'
+                  'padding:14px 16px;margin-top:4px;background:#fff;">'
+                  '<span style="color:#2b6cff;font-size:18px;margin-right:8px;">&#128202;</span>'
+                  '<span style="font-size:18px;font-weight:700;color:#111;">'
+                  '成功 <span style="color:%s;">%d</span> · 失败 <span style="color:%s;">%d</span>'
+                  '</span></div>' % (C_OK, n_ok, C_BAD, n_bad)
+              )
+              out.append('</div>')
+              return "".join(out)
+
+          content = build()
+          content_html = build_html()
 
           def post(url, data, headers=None):
               req = urllib.request.Request(url, data=data, headers=headers or {})
@@ -120,12 +333,13 @@ jobs:
               except Exception as e:
                   return "ERR " + str(e)
 
+          title = "Qoder 国际版 · 账号2 · " + now
           sent = []
           pp = os.environ.get("PUSHPLUS_TOKEN", "")
           if pp:
               body = urllib.parse.urlencode({
                   "token": pp, "title": title, "template": "html",
-                  "content": content.replace("\n", "<br>")}).encode()
+                  "content": content_html}).encode()
               sent.append("PushPlus -> " + post("https://www.pushplus.plus/send", body)[:150])
           wc = os.environ.get("WECOM_WEBHOOK", "")
           qy = os.environ.get("QYWX_TOKEN", "")
