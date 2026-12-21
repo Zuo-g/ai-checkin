@@ -174,16 +174,29 @@ jobs:
               if not best or score <= 0:
                   return ""
               if re.match(r"账号\d+\s", tidy(best)):
-                  same = list(dict.fromkeys(
-                      l for l in ls
-                      if re.match(r"账号\d+\s", tidy(l))
-                      and max([p for kw, p in PRIO if kw in l] or [0]) > 0))
+                  # 同一账号可能有多条命中行（「今日已领取」+「没有可领取的活动任务」），
+                  # 不按账号去重就会一个账号显示成两行。每个账号只留分数最高的那条。
+                  picked = {}
+                  for l in ls:
+                      m = re.match(r"账号(\d+)\s", tidy(l))
+                      if not m:
+                          continue
+                      sc = max([p for kw, p in PRIO if kw in l] or [0])
+                      if sc <= 0:
+                          continue
+                      if sc > picked.get(m.group(1), (0, ""))[0]:
+                          picked[m.group(1)] = (sc, l)
+                  same = [v[1] for _, v in sorted(picked.items(), key=lambda kv: int(kv[0]))]
                   if same:
                       # Qoder 的「今日已领取 / 没有可领取的套餐」脚本判为 ℹ️，
                       # 实际都属于签到成功，统一显示 ✅
-                      return "\n".join(
-                          re.sub(r"^账号\d+\s*|[:：]\s*", " ", compact(l)).strip()
-                          for l in same).replace("ℹ️", "✅")
+                      # 先剥掉「账号N 」和冒号再 compact：长度上限是按整行算的，
+                      # 账号名一长就会把正文砍掉半句。
+                      out = []
+                      for l in same:
+                          t = re.sub(r"^账号\d+\s*", "", tidy(l))
+                          out.append(compact(re.sub(r"[:：]\s*", " ", t).strip()))
+                      return "\n".join(out).replace("ℹ️", "✅")
               return compact(best)
 
           def credit_line():
