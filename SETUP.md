@@ -47,6 +47,7 @@ GitHub 网页新建文件时，如果不给 `.yml` 后缀会自动加 `.txt`，*
 | `WORKBUDDY_REFRESH_TOKEN` | 每行一个 `手机号:AT:RT` | ⭕ |
 | `QODER_TOKENS` | 国内版，多账号换行或 `&` | ⭕ |
 | `QODER_GLOBAL_TOKENS` | 国际版（每天 100 Credits），格式 `备注\|access\|refresh\|uid`，uid 可省略 | ⭕ |
+| `QODER_GLOBAL_TOKENS_2` | 国际版第二个账号，走独立 workflow，见下方「Qoder 国际版第二个账号」 | ➖ |
 | `ZCODE_CN_TOKENS` | 国内版 | ⭕ |
 | `ZCODE_INTL_TOKENS` | 国际版 | ⭕ |
 | `MINIMAX_TOKEN` | MiniMax Code token | ⭕ |
@@ -118,6 +119,19 @@ runtime-info 组件，组件、设备号和续期后的 token 都已加入 `acti
 **不要手动配 `QODER_MACHINE_TOKEN` / `MACHINE_CODE` / `MACHINE_TYPE`**：
 多账号会被判成同一设备，反而领不到。活动窗口每天 10:00（北京时间）开启，
 现有 10:13 那轮 cron 已覆盖。
+
+### Qoder 国际版第二个账号（独立 workflow）
+
+服务端按设备身份限额：共用 `qoder_machine_id` / `machineCode` / 主机名的账号，
+第一个领完后其余的 claim 会返回 `200 + status=BLOCKED`、
+`failureCode=SAME_PERSON_ALREADY_CLAIMED`。**所以第二个账号不能塞进主 workflow**，
+必须走独立的 `.github/workflows/qoder-account2.yml`（独立主机名 `qoder-account2-actions`、
+独立缓存前缀 `ai-checkin-qoder2-token-`、不注入设备三件套）。
+
+1. 本机跑 `python qoder_login.py --region global --note 账号2名字`，浏览器用新账号授权，
+   输出 `账号2名字|access|refresh`。
+2. 新建 Secret `QODER_GLOBAL_TOKENS_2`，填那一行。
+3. Actions → `Qoder 国际版 · 账号2` → `Run workflow`（每天 10:13 也会自动跑）。
 
 ---
 

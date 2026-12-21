@@ -1,0 +1,148 @@
+name: Qoder 国际版 · 账号2
+
+on:
+  schedule:
+    # UTC 2:13 = 北京 10:13，排在 Qoder 国际版活动窗口（10:00）开启之后
+    - cron: '13 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 与主 workflow 互不阻塞；同一时刻只跑一个，避免两个账号同时写缓存
+concurrency:
+  group: ai-checkin-qoder-account2
+  cancel-in-progress: false
+
+jobs:
+  checkin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      # 账号2 专用凭据。qoder_daily.py 一次会同时读 QODER_TOKENS 和 QODER_GLOBAL_TOKENS，
+      # 这里只给国际版那一个，国内版不会被带着跑。
+      QODER_GLOBAL_TOKENS: ${{ secrets.QODER_GLOBAL_TOKENS_2 }}
+
+      # ⚠️ 服务端按设备身份限额：共用 qoder_machine_id / machineCode / 主机名的第二个账号，
+      # claim 会返回 200 + status=BLOCKED、failureCode=SAME_PERSON_ALREADY_CLAIMED。
+      # 所以主机名必须与主 workflow 的 qoder-actions 不同，缓存前缀也必须独立。
+      HOSTNAME: qoder-account2-actions
+      QODER_MACHINE_HOSTNAME: qoder-account2-actions
+
+      # 刻意不注入 QODER_MACHINE_TOKEN / MACHINE_CODE / MACHINE_TYPE，
+      # 也不注入 QODER_RUNTIME_INFO / QODER_UMID_* —— 那样会复用账号1 的设备身份。
+      # 活动窗口 10:00 开启后上游可能暂未下发，按 90 秒间隔补拉（脚本内部上限 6 次）
+      QODER_WINDOW_RETRY: '1'
+      QODER_WINDOW_RETRY_MAX: '6'
+      QODER_WINDOW_RETRY_GAP: '90'
+
+      PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN || secrets.PLUSPLUS_TOKEN }}
+      WECOM_WEBHOOK:  ${{ secrets.WECOM_WEBHOOK }}
+      QYWX_TOKEN:     ${{ secrets.QYWX_TOKEN || secrets.WECOM_WEBHOOK }}
+
+    steps:
+      - name: 准备 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 安装依赖
+        run: pip install --quiet requests python-dotenv
+
+      # refresh token 每次续期都会轮换，device 身份也要跨次稳定，两样都必须缓存。
+      # key 前缀 ai-checkin-qoder2- 与主 workflow 的 ai-checkin-token- 严格隔离，
+      # 否则会恢复到账号1 的 qoder_machine_id，等于共用设备身份。
+      - name: 恢复账号2 token 缓存
+        uses: actions/cache@v4
+        with:
+          path: |
+            scripts/qoder_tokens.json
+            scripts/qoder_machine_id
+            scripts/qoder_umid/
+          key: ai-checkin-qoder2-token-${{ github.run_id }}
+          restore-keys: ai-checkin-qoder2-token-
+
+      - name: 拉取签到脚本
+        run: |
+          mkdir -p scripts
+          curl -fsSL https://raw.githubusercontent.com/L0NE-6/Qoder-Daily/main/qoder_daily.py -o scripts/qoder_daily.py
+          chmod +x scripts/qoder_daily.py
+
+      - name: 执行签到（关闭脚本自带推送）
+        run: |
+          set -uo pipefail
+          cd scripts
+          mkdir -p ../logs
+
+          # 关掉脚本自带推送通道，最后统一发一条
+          unset PUSHPLUS_TOKEN WECOM_WEBHOOK QYWX_TOKEN 2>/dev/null || true
+
+          python3 qoder_daily.py > ../logs/qoder2.log 2>&1
+          rc=$?
+          echo "exit=$rc" >> ../logs/qoder2.log
+          tail -30 ../logs/qoder2.log || true
+          exit 0
+
+      - name: 汇总并推送一条消息
+        run: |
+          python3 - <<'PYEOF'
+          import os, re, json, datetime, urllib.request, urllib.parse
+
+          log = ""
+          if os.path.exists("logs/qoder2.log"):
+              log = open("logs/qoder2.log", encoding="utf-8", errors="replace").read()
+
+          # 与主 workflow 的 Qoder 判定保持一致
+          FAIL_RE = re.compile(
+              r"活动尚未开放|活动已结束|风控未通过|risk_blocked|名额已发完|"
+              r"同一设备身份下的其他账号已领取|SAME_PERSON_ALREADY_CLAIMED|"
+              r"token失效|鉴权失败|not matched|\b401\b|invalid_grant|revoked|\b12153\b|"
+              r"Traceback \(most recent|read timed out|ConnectionError|Errno ", re.I)
+
+          failed = bool(FAIL_RE.search(log))
+          icon = "❌" if failed else "✅"
+          now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+
+          # 只推结果相关的行，整段日志留在 Actions 里看，避免把可能的凭据片段推到手机
+          KEY_RE = re.compile(r"账号|领取|签到|积分|Credits|活动|风控|名额|失败|成功|跳过|设备")
+          lines = [l.strip() for l in log.splitlines() if KEY_RE.search(l)]
+          body_lines = lines[-8:] if lines else ["未识别到签到结果，详见 Actions 日志"]
+
+          title = "Qoder 国际版 · 账号2 " + icon
+          content = "**%s**\n\n%s\n\n%s" % (
+              title, now, "\n".join("- " + l for l in body_lines))
+
+          def post(url, data, headers=None):
+              req = urllib.request.Request(url, data=data, headers=headers or {})
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as r:
+                      return r.read().decode("utf-8", "replace")
+              except Exception as e:
+                  return "ERR " + str(e)
+
+          sent = []
+          pp = os.environ.get("PUSHPLUS_TOKEN", "")
+          if pp:
+              body = urllib.parse.urlencode({
+                  "token": pp, "title": title, "template": "html",
+                  "content": content.replace("\n", "<br>")}).encode()
+              sent.append("PushPlus -> " + post("https://www.pushplus.plus/send", body)[:150])
+          wc = os.environ.get("WECOM_WEBHOOK", "")
+          qy = os.environ.get("QYWX_TOKEN", "")
+          if wc or qy:
+              url = wc or ("https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=" + qy)
+              payload = json.dumps({
+                  "msgtype": "markdown",
+                  "markdown": {"content": content}}).encode()
+              sent.append("企业微信 -> " + post(url, payload, {"Content-Type": "application/json"})[:150])
+
+          if not sent:
+              print("!! 未配置任何推送渠道，手机收不到通知")
+          for s in sent:
+              print(s)
+
+          step = os.environ.get("GITHUB_STEP_SUMMARY")
+          if step:
+              open(step, "a", encoding="utf-8").write(content + "\n")
+          print(content)
+          PYEOF
