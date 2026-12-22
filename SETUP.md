@@ -131,7 +131,7 @@ runtime-info 组件，组件、设备号和续期后的 token 都已加入 `acti
 1. 本机跑 `python qoder_login.py --region global --note 账号2名字`，浏览器用新账号授权，
    输出 `账号2名字|access|refresh`。
 2. 新建 Secret `QODER_GLOBAL_TOKENS_2`，填那一行。
-3. Actions → `Qoder 国际版 · 账号2` → `Run workflow`（每天 10:13 也会自动跑）。
+3. Actions → `Qoder 国际版` → `Run workflow`（每天 10:13 也会自动跑）。
 
 ---
 
