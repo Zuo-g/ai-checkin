@@ -3,14 +3,15 @@ name: AI 五平台每日签到
 on:
   schedule:
     # GitHub Actions 用 UTC，北京时间 = UTC+8
-    #   16:10 UTC = 次日 00:10 北京
-    #   0:15 UTC  = 08:15 北京
-    #   5:10 UTC  = 13:10 北京
-    #   13:10 UTC = 21:10 北京
-    - cron: '15 0 * * *'
-    - cron: '10 5 * * *'
-    - cron: '10 13 * * *'
-    - cron: '10 16 * * *'
+    # 比 cron-job.org 的名义时间（00:10/08:15/13:10/21:10）早 2 分钟，避免撞点重复跑
+    #   16:08 UTC = 次日 00:08 北京
+    #   0:13 UTC  = 08:13 北京
+    #   5:08 UTC  = 13:08 北京
+    #   13:08 UTC = 21:08 北京
+    - cron: '13 0 * * *'
+    - cron: '8 5 * * *'
+    - cron: '8 13 * * *'
+    - cron: '8 16 * * *'
   workflow_dispatch:
 
 permissions:

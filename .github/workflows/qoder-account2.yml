@@ -2,10 +2,11 @@ name: Qoder 国际版
 
 on:
   schedule:
-    # 2:15 UTC = 北京 10:15，排在 Qoder 国际版活动窗口（10:00）开启之后
-    # 5:10 UTC = 北京 13:10，窗口内补签一次
-    - cron: '15 2 * * *'
-    - cron: '10 5 * * *'
+    # 比 cron-job.org 的名义时间（10:15/13:10）早 2 分钟，避免撞点重复跑
+    # 2:13 UTC = 北京 10:13（活动窗口 10:00 开启之后）
+    # 5:08 UTC = 北京 13:08
+    - cron: '13 2 * * *'
+    - cron: '8 5 * * *'
   workflow_dispatch:
 
 permissions:
