@@ -54,6 +54,7 @@ GitHub 网页新建文件时，如果不给 `.yml` 后缀会自动加 `.txt`，*
 | `MINIMAX_USER_ID` | storage.json 里的 `realUserID` | ⭕ |
 | `MINIMAX_UUID` | 可选 | ➖ |
 | `MINIMAX_DEVICE_ID` | 可选 | ➖ |
+| `AUTOCLAW_CN_TOKENS` | AutoClaw 国内版，格式 `备注\|access\|refresh\|device_id`，见下方「开启 AutoClaw 国内版签到」 | ➖ |
 
 ### 可选：账号显示名
 
@@ -119,6 +120,25 @@ runtime-info 组件，组件、设备号和续期后的 token 都已加入 `acti
 **不要手动配 `QODER_MACHINE_TOKEN` / `MACHINE_CODE` / `MACHINE_TYPE`**：
 多账号会被判成同一设备，反而领不到。活动窗口每天 10:00（北京时间）开启，
 现有 10:13 那轮 cron 已覆盖。
+
+### 开启 AutoClaw 国内版签到
+
+上游脚本 `L0NE-6/AutoClaw-Daily` 的 `autoclaw_cn_daily.py`，主 workflow 已接入（未配 Secret 自动跳过）。
+
+1. 本机跑登录工具（工作区里的 `autoclaw_login.py`）：
+   ```cmd
+   python autoclaw_login.py --note 主号 --verify
+   ```
+   输入手机号 → 短信验证码 → 终端横线之间打印一行 `主号|access|refresh|device_id`，整行复制。
+2. 新建 Secret `AUTOCLAW_CN_TOKENS`，粘贴那一行。多账号**一行一个（换行分隔）**，不要用 `&`。
+3. Actions → `AI 五平台每日签到` → `Run workflow`，日报里多一行「AutoClaw」。
+
+坑：
+- 必须写备注（`--note 主号`），否则显示名会退回手机号；备注不能含 `|`。
+- `device_id` 不要手改：登录时生成，续期也用它。
+- 旧 token 到期后脚本用 `refresh_token` 自动续期，新凭据写进缓存并经 SECRET_UPDATER_TOKEN 回写 Secret；
+  `登录态已过期` / `续期失败` 才按失败处理并清缓存，需重跑第 1 步重新登录。
+- 每日奖励含两份：任务中心签到 + 桌面端 2.6 签到卡（+300，与任务叠加），报告行会把两者与活动福利一并列出。
 
 ### Qoder 国际版第二个账号（独立 workflow）
 
@@ -210,6 +230,7 @@ workflow 里已加检测：日志同时出现「今日已签: False」和 `9095`
 | MiniMax | `.minimax_token.json` |
 | WorkBuddy | `wb_refresh_tokens.json` + `WORKBUDDY_ACCESS_TOKEN.txt` |
 | Qoder | `qoder_tokens.json` + `qoder_machine_id` + `qoder_umid/`（后两项是国际版风控身份） |
+| AutoClaw | `autoclaw_cn_tokens.json`（续期后轮换的新 token） |
 
 所以**不要在本地重复运行这些脚本去"验证一下"**——每跑一次就会把 Secret 里的 token 轮换掉。
 

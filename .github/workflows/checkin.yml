@@ -47,6 +47,8 @@ jobs:
       MINIMAX_USER_ID:         ${{ secrets.MINIMAX_USER_ID }}
       MINIMAX_UUID:            ${{ secrets.MINIMAX_UUID }}
       MINIMAX_DEVICE_ID:       ${{ secrets.MINIMAX_DEVICE_ID }}
+      # AutoClaw 国内版：格式「备注|access_token|refresh_token|device_id」（一行一个）
+      AUTOCLAW_CN_TOKENS:      ${{ secrets.AUTOCLAW_CN_TOKENS }}
 
       # ---- 账号显示名（可选，逗号分隔多账号；不填则显示真实 ID 短形式）----
       TRAE_LABEL:      ${{ secrets.TRAE_LABEL }}
@@ -90,6 +92,7 @@ jobs:
             scripts/qoder_tokens.json
             scripts/qoder_machine_id
             scripts/qoder_umid/
+            scripts/autoclaw_cn_tokens.json
           key: ai-checkin-token-${{ github.run_id }}
           restore-keys: ai-checkin-token-
 
@@ -101,6 +104,7 @@ jobs:
           curl -fsSL "$base/L0NE-6/Trae-AutoCheckin/main/trae_checkin.py"        -o scripts/trae_checkin.py
           curl -fsSL "$base/L0NE-6/WorkBuddy-Daily/main/workbuddy_daily.py"     -o scripts/workbuddy_daily.py
           curl -fsSL "$base/L0NE-6/Qoder-Daily/main/qoder_daily.py"             -o scripts/qoder_daily.py
+          curl -fsSL "$base/L0NE-6/AutoClaw-Daily/main/autoclaw_cn_daily.py"    -o scripts/autoclaw_cn_daily.py
           curl -fsSL "$base/L0NE-6/ZCode-Daily/main/zcode_cn_daily.py"          -o scripts/zcode_cn_daily.py
           curl -fsSL "$base/L0NE-6/ZCode-Daily/main/zcode_intl_daily.py"        -o scripts/zcode_intl_daily.py
           curl -fsSL "$base/mgmg22/QinglongMy/main/minimax_checkin.py"          -o scripts/minimax_checkin.py
@@ -131,7 +135,7 @@ jobs:
           for v in TRAE_REFRESH_TOKEN WORKBUDDY_REFRESH_TOKEN \
                    QODER_TOKENS QODER_GLOBAL_TOKENS \
                    ZCODE_CN_TOKENS ZCODE_INTL_TOKENS \
-                   MINIMAX_TOKEN MINIMAX_USER_ID; do
+                   MINIMAX_TOKEN MINIMAX_USER_ID AUTOCLAW_CN_TOKENS; do
             if [ -n "${!v-}" ]; then export "$v=$(norm "${!v}")"; fi
           done
           echo "规范化完成（token 长度：Trae ${#TRAE_REFRESH_TOKEN} / MiniMax ${#MINIMAX_TOKEN}）"
@@ -147,7 +151,7 @@ jobs:
           # 限流 9074 / 超时 / 领取被拒 / 设备今日已签 这些都不是 token 的错，
           # 这时缓存里可能躺着刚续期成功拿到的新 token —— 删掉就等于自己掐断轮换链，
           # 下一轮回落到 Secret 里的旧值，从此永久 20101 / 401。这是反复失效的根因。
-          AUTH_RE='token失效|鉴权失败|not matched|\b10101\b|\b20101\b|refresh token is (invalid|not matched)|AUTH_EXPIRED|NO_CREDENTIAL|\b401\b|invalid_grant|revoked|\b12153\b'
+          AUTH_RE='token失效|鉴权失败|not matched|\b10101\b|\b20101\b|refresh token is (invalid|not matched)|AUTH_EXPIRED|NO_CREDENTIAL|\b401\b|invalid_grant|revoked|\b12153\b|登录态已过期|续期失败'
 
           run_one () {
             local name="$1" file="$2" need="$3" key="$4"
@@ -188,6 +192,18 @@ jobs:
               st="FAIL"
               echo "⚠️  Trae 返回 9095 但账号仍未签到 —— 设备号被别的账号占用，请检查 TRAE_DEVICE_ID"
             fi
+            # AutoClaw 脚本固定 exit 0，成功才在报告行打「账号N 名字: ✅」；
+            # 没有 ✅ 就是没签成（ℹ️ 表示未领到/失败），按失败处理，别报假成功。
+            if [ "$st" = "OK" ] && [ "$key" = "autoclaw_cn" ] \
+               && ! grep -qE '账号[0-9]+ .*✅' "../logs/$key.log"; then
+              st="FAIL"
+              if grep -qEi "$AUTH_RE" "../logs/$key.log"; then
+                rm -f autoclaw_cn_tokens.json
+                echo "⚠️  AutoClaw 判定为失败 — 登录态类错误，已清缓存待回落 Secret"
+              else
+                echo "⚠️  AutoClaw 未返回成功标记（无 ✅ 报告行）— 按失败处理"
+              fi
+            fi
             printf '%s\t%s\t%s\t\n' "$name" "$key" "$st" >> ../logs/status.tsv
           }
 
@@ -201,6 +217,7 @@ jobs:
           run_one "ZCode"      zcode_cn_daily.py    ZCODE_CN_TOKENS         zcode_cn
           run_one "ZCode Intl" zcode_intl_daily.py  ZCODE_INTL_TOKENS       zcode_intl
           run_one "MiniMax"    minimax_checkin.py   MINIMAX_TOKEN           minimax
+          run_one "AutoClaw"   autoclaw_cn_daily.py AUTOCLAW_CN_TOKENS      autoclaw_cn
           exit 0
 
       - name: 汇总并推送一条消息
@@ -223,7 +240,7 @@ jobs:
               r"(token失效|鉴权失败|not matched|[^0-9]10101[^0-9]|AUTH_EXPIRED|STATUS_ERR|"
               r"Traceback \(most recent|[A-Za-z_.]*(?:Error|Exception)\b|Errno\s|"
               r"HTTP\s*[45]\d\d|状态码\s*[45]\d\d|\b(?:401|403|429)\b|"
-              r"失败|错误|超时|invalid|expired|unauthorized|forbidden)", re.I)
+              r"失败|错误|超时|过期|invalid|expired|unauthorized|forbidden)", re.I)
 
           def clean(s):
               return NOISE.sub("", s).strip()
@@ -269,6 +286,7 @@ jobs:
               "qoder_intl": ("QODER_GLOBAL_TOKENS", "https://openapi.qoder.sh"),
               "zcode_cn":   ("ZCODE_CN_TOKENS",     ""),
               "zcode_intl": ("ZCODE_INTL_TOKENS",   ""),
+              "autoclaw_cn": ("AUTOCLAW_CN_TOKENS", ""),
           }
 
           def accounts(key, log):
@@ -405,6 +423,18 @@ jobs:
                   m = re.search(r"RESULT=\S+\s*[|｜]\s*(.+)$", l)
                   if m:
                       return compact(m.group(1))
+              # AutoClaw 上游在报告行里直接给出完整结论（含奖励积分 / 签到卡 / 活动福利），
+              # 不截断，按「账号N 名字: ...」原样收回来
+              if key == "autoclaw_cn":
+                  got = []
+                  for l in lines:
+                      t = tidy(l)
+                      if re.match(r"账号\d+\s", t):
+                          m = re.sub(r"^账号\d+\s*", "", t).strip()
+                          if m and m not in got:
+                              got.append(m)
+                  if got:
+                      return "\n".join(got)
               PRIO = [("✅签到", 90), ("签到:", 88), ("签到连签", 86),
                       ("已签到", 80), ("今日已领取", 76), ("今日已签到", 76),
                       ("签到成功", 78), ("可领取", 60), ("套餐", 58)]
@@ -724,6 +754,25 @@ jobs:
                   n += set_secret("WORKBUDDY_REFRESH_TOKEN", "\n".join(lines))
               else:
                   print("  - WorkBuddy: 缓存里没找到 AT:RT，跳过")
+
+          # ---- AutoClaw CN：缓存形如 {指纹: {access, refresh, device_id, note, at}} ----
+          # 上游每续期一次就追加一条新键（旧键不清），同一账号会有多条历史记录，
+          # 按 note 去重只取 at 最新的一条，否则回写后 Secret 里会出现重复账号行。
+          ac = read_json("scripts/autoclaw_cn_tokens.json")
+          if isinstance(ac, dict) and ac:
+              recs = [r for r in ac.values()
+                      if isinstance(r, dict) and r.get("access") and r.get("refresh")]
+              recs.sort(key=lambda r: r.get("at") or 0)
+              latest = {}
+              for rec in recs:
+                  latest[rec.get("note") or "AutoClaw"] = rec
+              if latest:
+                  n += set_secret("AUTOCLAW_CN_TOKENS", "\n".join(
+                      "%s|%s|%s|%s" % (name, r["access"], r["refresh"],
+                                       r.get("device_id") or "")
+                      for name, r in latest.items()))
+              else:
+                  print("  - AutoClaw: 缓存里没找到 access/refresh，跳过")
 
           print("── Secret 回写完成：%d 个已更新 ──" % n)
           PYEOF
