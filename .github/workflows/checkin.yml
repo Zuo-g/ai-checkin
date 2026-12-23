@@ -163,9 +163,10 @@ jobs:
               return 0
             fi
             set +e
-            python3 "$file" > "../logs/$key.log" 2>&1
+            PYTHONUNBUFFERED=1 timeout -k 10 300 python3 "$file" > "../logs/$key.log" 2>&1
             local rc=$?
             set -e
+            [ "$rc" -eq 124 ] && echo "⏱️  $name 超过 300 秒被强制中止（多半是接口连不上在反复重试）"
             tail -20 "../logs/$key.log" || true
             local st="OK"
             if [ "$rc" -ne 0 ] || grep -qEi "$FAIL_RE" "../logs/$key.log"; then
