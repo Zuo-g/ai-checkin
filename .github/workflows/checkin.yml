@@ -194,9 +194,10 @@ jobs:
               echo "⚠️  Trae 返回 9095 但账号仍未签到 —— 设备号被别的账号占用，请检查 TRAE_DEVICE_ID"
             fi
             # AutoClaw 脚本固定 exit 0，成功才在报告行打「账号N 名字: ✅」；
-            # 没有 ✅ 就是没签成（ℹ️ 表示未领到/失败），按失败处理，别报假成功。
+            # 任务中心接口 404（上游路径已失效）时签到卡仍能领到，报告里带
+            # 「签到卡 +N / 今日已领」也算签到成功，404 交给日报当备注，别标失败。
             if [ "$st" = "OK" ] && [ "$key" = "autoclaw_cn" ] \
-               && ! grep -qE '账号[0-9]+ .*✅' "../logs/$key.log"; then
+               && ! grep -qE '账号[0-9]+ .*(✅|签到卡 \+[0-9]|签到卡今日已领)' "../logs/$key.log"; then
               st="FAIL"
               if grep -qEi "$AUTH_RE" "../logs/$key.log"; then
                 rm -f autoclaw_cn_tokens.json
@@ -432,6 +433,13 @@ jobs:
                       t = tidy(l)
                       if re.match(r"账号\d+\s", t):
                           m = re.sub(r"^账号\d+\s*", "", t).strip()
+                          # 任务中心接口 404（上游路径已失效）但签到卡已到账：
+                          # 算签到成功，把失败原因降级成一行备注
+                          if re.search(r"签到卡( \+[0-9]|今日已领)", m):
+                              mm = re.search(r"ℹ️?\s*签到 失败：([^；]+)；?", m)
+                              if mm:
+                                  m = re.sub(r"ℹ️?\s*签到 失败：[^；]+；?", "✅ ", m, count=1)
+                                  m += "\n备注：任务中心失败（%s），签到卡已到账" % mm.group(1)
                           if m and m not in got:
                               got.append(m)
                   if got:
